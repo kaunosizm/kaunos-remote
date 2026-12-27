@@ -1,6 +1,9 @@
 package com.kaunos.remote
 
 import android.app.Activity
+import android.content.Intent
+import android.media.projection.MediaProjectionManager
+import android.os.Build
 import android.os.Bundle
 import android.graphics.Color
 import android.view.Gravity
@@ -9,68 +12,143 @@ import android.widget.Button
 import android.widget.EditText
 import android.widget.LinearLayout
 import android.widget.TextView
+import okhttp3.Call
+import okhttp3.Callback
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
+import okhttp3.Response
+import org.json.JSONObject
+import java.io.IOException
 
 class MainActivity : Activity() {
+    private val http = OkHttpClient()
+    private lateinit var serverInput: EditText
+    private lateinit var codeInput: EditText
+    private lateinit var message: TextView
+    private val captureRequest = 4102
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             gravity = Gravity.CENTER
-            setPadding(28, 36, 28, 36)
+            setPadding(28, 30, 28, 30)
             setBackgroundColor(Color.rgb(16, 19, 27))
         }
-
         val title = TextView(this).apply {
             text = "Kaunos Remote"
             textSize = 28f
             setTextColor(Color.WHITE)
             gravity = Gravity.CENTER
         }
-
         val description = TextView(this).apply {
-            text = "Güvenli cihaz eşleştirme"
-            textSize = 16f
+            text = "Telefon ekranını bilgisayara güvenli şekilde paylaş"
+            textSize = 15f
             setTextColor(Color.LTGRAY)
             gravity = Gravity.CENTER
-            setPadding(0, 12, 0, 24)
+            setPadding(0, 12, 0, 18)
         }
-
-        val codeInput = EditText(this).apply {
+        serverInput = EditText(this).apply {
+            hint = "Sunucu: https://adresin veya http://LAN-IP:8000"
+            setSingleLine(true)
+            setText("http://10.0.2.2:8000")
+            setTextColor(Color.WHITE)
+            setHintTextColor(Color.GRAY)
+        }
+        codeInput = EditText(this).apply {
             hint = "Bilgisayardaki 6 haneli kod"
             setSingleLine(true)
             inputType = android.text.InputType.TYPE_CLASS_NUMBER
             setTextColor(Color.WHITE)
             setHintTextColor(Color.GRAY)
         }
-
         val action = Button(this).apply {
-            text = "Kodu doğrula"
+            text = "Ekranımı paylaş"
+            setOnClickListener { claimAndRequestConsent() }
+        }
+        val stop = Button(this).apply {
+            text = "Paylaşımı durdur"
             setOnClickListener {
-                val code = codeInput.text.toString().trim()
-                message.text = if (PairingCode.isValid(code)) {
-                    "Kod biçimi doğru. Sunucu bağlantısı ve cihaz sahibi onayı sonraki sürümde eklenecek."
-                } else {
-                    "Lütfen 6 haneli kod gir."
-                }
+                stopService(Intent(this@MainActivity, ScreenShareService::class.java))
+                message.text = "Ekran paylaşımı durduruldu."
             }
         }
-
-        val message = TextView(this).apply {
-            text = "Bu başlangıç sürümü henüz ekran paylaşmaz veya telefonu kontrol etmez."
+        message = TextView(this).apply {
+            text = "Paylaşım yalnızca Android'in sistem izin penceresinde onay verdikten sonra başlar."
             textSize = 14f
             setTextColor(Color.rgb(169, 193, 255))
             gravity = Gravity.CENTER
-            setPadding(0, 20, 0, 0)
+            setPadding(0, 18, 0, 0)
         }
-
         root.addView(title, match())
         root.addView(description, match())
+        root.addView(serverInput, match())
         root.addView(codeInput, match())
         root.addView(action, match())
+        root.addView(stop, match())
         root.addView(message, match())
-
         setContentView(root)
+    }
+
+    private fun claimAndRequestConsent() {
+        val base = serverInput.text.toString().trim().trimEnd('/')
+        val code = codeInput.text.toString().trim()
+        if (!base.startsWith("http://") && !base.startsWith("https://")) {
+            message.text = "Sunucu adresi http:// veya https:// ile başlamalı."
+            return
+        }
+        if (!PairingCode.isValid(code)) {
+            message.text = "Bilgisayardaki 6 haneli kodu gir."
+            return
+        }
+
+        message.text = "Kod doğrulanıyor…"
+        val body = JSONObject().put("code", code).toString()
+            .toRequestBody("application/json".toMediaType())
+        val request = Request.Builder().url("$base/pairings/claim").post(body).build()
+        http.newCall(request).enqueue(object : Callback {
+            override fun onFailure(call: Call, e: IOException) {
+                runOnUiThread { message.text = "Sunucuya ulaşılamadı: ${e.message}" }
+            }
+            override fun onResponse(call: Call, response: Response) {
+                response.use {
+                    runOnUiThread {
+                        if (!it.isSuccessful) {
+                            message.text = "Kod geçersiz, süresi dolmuş veya daha önce kullanılmış."
+                        } else {
+                            message.text = "Şimdi Android ekran paylaşımı iznini onayla."
+                            val manager = getSystemService(MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
+                            @Suppress("DEPRECATION")
+                            startActivityForResult(manager.createScreenCaptureIntent(), captureRequest)
+                        }
+                    }
+                }
+            }
+        })
+    }
+
+    @Deprecated("Required for MediaProjection consent result on supported Android versions")
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode != captureRequest) return
+        if (resultCode != RESULT_OK || data == null) {
+            message.text = "Ekran paylaşımı izni verilmedi."
+            return
+        }
+        val code = codeInput.text.toString().trim()
+        val base = serverInput.text.toString().trim().trimEnd('/')
+        val wsBase = base.replaceFirst("https://", "wss://").replaceFirst("http://", "ws://")
+        val service = Intent(this, ScreenShareService::class.java).apply {
+            putExtra(ScreenShareService.EXTRA_RESULT_CODE, resultCode)
+            putExtra(ScreenShareService.EXTRA_PROJECTION_DATA, data)
+            putExtra(ScreenShareService.EXTRA_CODE, code)
+            putExtra(ScreenShareService.EXTRA_WS_URL, "$wsBase/ws/$code/android")
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) startForegroundService(service)
+        else startService(service)
+        message.text = "Ekran paylaşımı başlatılıyor. Bildirimden veya uygulamadan durdurabilirsin."
     }
 
     private fun match() = LinearLayout.LayoutParams(
