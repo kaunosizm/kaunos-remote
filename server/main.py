@@ -16,7 +16,7 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
-CODE_TTL_SECONDS = 90
+CODE_TTL_SECONDS = 150
 pairings: dict[str, dict] = {}
 socket_lock = asyncio.Lock()
 sockets: dict[str, dict[str, WebSocket]] = {}
@@ -27,7 +27,7 @@ def now() -> datetime:
 
 
 def new_code() -> str:
-    return "".join(secrets.choice(string.digits) for _ in range(6))
+    return secrets.token_urlsafe(32)
 
 
 def get_pairing(code: str) -> dict:
@@ -61,7 +61,7 @@ def create_pairing():
         "claimed": False,
         "created_at": now(),
     }
-    return {"code": code, "expires_in": CODE_TTL_SECONDS}
+    return {"code": code, "expires_in": CODE_TTL_SECONDS, "method": "qr"}
 
 
 @app.post("/pairings/claim")
