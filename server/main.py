@@ -10,7 +10,7 @@ from pydantic import BaseModel
 app = FastAPI(title="Kaunos Remote API", version="0.2.0")
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],  # Restrict to your web app origin before public deployment.
+    allow_origins=["https://kaunosizm.github.io"],
     allow_credentials=False,
     allow_methods=["GET", "POST"],
     allow_headers=["*"],
