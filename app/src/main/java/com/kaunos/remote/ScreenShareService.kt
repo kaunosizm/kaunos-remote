@@ -60,9 +60,16 @@ class ScreenShareService : Service() {
     private var textureHelper: SurfaceTextureHelper? = null
     private var egl: EglBase? = null
 
+    private fun markStage(stage: String) {
+        getSharedPreferences("kaunos_debug", MODE_PRIVATE).edit()
+            .putString("last_stage", stage).commit()
+        Log.i(TAG, "STAGE: $stage")
+    }
+
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        markStage("Servis onStartCommand içine girdi")
         if (intent?.action == ACTION_STOP) {
             stopSelf()
             return START_NOT_STICKY
@@ -83,14 +90,18 @@ class ScreenShareService : Service() {
             return START_NOT_STICKY
         }
 
+        markStage("Servis izin verilerini aldı; bildirim kanalı hazırlanıyor")
         createNotificationChannel()
         val notification = buildNotification("Ekran aktarımı başlatılıyor…")
         if (Build.VERSION.SDK_INT >= 29) {
+            markStage("startForeground çağrısından hemen önce")
             startForeground(NOTIFICATION_ID, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION)
         } else {
+            markStage("startForeground çağrısından hemen önce")
             startForeground(NOTIFICATION_ID, notification)
         }
 
+        markStage("Ön plan hizmeti başladı")
         startWebRtc(projectionData, resultCode, wsUrl)
         return START_NOT_STICKY
     }
@@ -133,9 +144,11 @@ class ScreenShareService : Service() {
     private fun startWebRtc(data: Intent, resultCode: Int, wsUrl: String) {
         try {
             updateStatus("Ekran yakalama hazırlanıyor…")
+            markStage("WebRTC başlatılıyor")
             PeerConnectionFactory.initialize(
                 PeerConnectionFactory.InitializationOptions.builder(this).createInitializationOptions()
             )
+            markStage("WebRTC fabrikası hazırlanıyor")
             egl = EglBase.create()
             factory = PeerConnectionFactory.builder()
                 .setVideoEncoderFactory(DefaultVideoEncoderFactory(egl!!.eglBaseContext, true, true))
@@ -154,17 +167,21 @@ class ScreenShareService : Service() {
                 }
             })
             capturer!!.initialize(textureHelper, this, source.capturerObserver)
+            markStage("Ekran yakalama başlatılıyor")
             capturer!!.startCapture(1280, 720, 15)
+            markStage("Ekran yakalama başladı; WebRTC bağlantısı hazırlanıyor")
             videoTrack = factory!!.createVideoTrack("kaunos-screen", source)
 
             val iceServers = listOf(
                 PeerConnection.IceServer.builder("stun:stun.l.google.com:19302").createIceServer()
             )
             val config = PeerConnection.RTCConfiguration(iceServers)
+            markStage("PeerConnection oluşturuluyor")
             peer = factory!!.createPeerConnection(config, observer())
                 ?: throw IllegalStateException("WebRTC PeerConnection oluşturulamadı")
             peer!!.addTrack(videoTrack, listOf("kaunos-screen-stream"))
 
+            markStage("Telefon WebSocket bağlantısı açılıyor")
             socket = http.newWebSocket(Request.Builder().url(wsUrl).build(), signalingListener())
             updateStatus("Ekran yakalama açık; bilgisayara bağlanılıyor…")
         } catch (e: Exception) {
@@ -228,13 +245,19 @@ class ScreenShareService : Service() {
                 val msg = JSONObject(text)
                 when (msg.optString("type")) {
                     "offer" -> {
+                        markStage("PC bağlantı teklifi telefona ulaştı")
                         val sdp = SessionDescription(SessionDescription.Type.OFFER, msg.getString("sdp"))
                         val connection = peer ?: throw IllegalStateException("WebRTC bağlantısı hazır değil")
+                        markStage("WebRTC setRemoteDescription başlıyor")
                         connection.setRemoteDescription(sdpObserver { success ->
+                            markStage("WebRTC uzak açıklama sonucu: $success")
                             if (success) {
+                                markStage("WebRTC createAnswer başlıyor")
                                 connection.createAnswer(object : SdpObserver {
                                     override fun onCreateSuccess(answer: SessionDescription) {
+                                        markStage("WebRTC yanıtı oluşturuldu; yerel açıklama ayarlanıyor")
                                         connection.setLocalDescription(sdpObserver { localOk ->
+                                            markStage("WebRTC yerel açıklama sonucu: $localOk")
                                             if (localOk) {
                                                 sendSignal(JSONObject().put("type", "answer").put("sdp", answer.description))
                                             } else {
