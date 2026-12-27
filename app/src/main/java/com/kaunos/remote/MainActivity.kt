@@ -53,7 +53,7 @@ class MainActivity : Activity() {
         serverInput = EditText(this).apply {
             hint = "Sunucu: https://adresin veya http://LAN-IP:8000"
             setSingleLine(true)
-            setText("http://10.0.2.2:8000")
+            setText("https://kaunos-remote.onrender.com")
             setTextColor(Color.WHITE)
             setHintTextColor(Color.GRAY)
         }
