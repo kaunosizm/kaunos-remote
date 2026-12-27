@@ -93,9 +93,16 @@ class MainActivity : Activity() {
         root.addView(stop, match())
         root.addView(message, match())
         setContentView(root)
+        val previousStage = getSharedPreferences("kaunos_debug", MODE_PRIVATE)
+            .getString("last_stage", null)
+        if (!previousStage.isNullOrBlank()) {
+            message.text = "Önceki denemenin son aşaması: $previousStage"
+        }
     }
 
     private fun claimAndRequestConsent() {
+        getSharedPreferences("kaunos_debug", MODE_PRIVATE).edit()
+            .putString("last_stage", "Kod doğrulaması başlatıldı").commit()
         if (Build.VERSION.SDK_INT >= 33 &&
             checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
         ) {
@@ -131,6 +138,8 @@ class MainActivity : Activity() {
                             message.text = "Şimdi Android ekran paylaşımı iznini onayla."
                             val manager = getSystemService(MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
                             @Suppress("DEPRECATION")
+                            getSharedPreferences("kaunos_debug", MODE_PRIVATE).edit()
+                                .putString("last_stage", "Android ekran paylaşımı izni açıldı").commit()
                             startActivityForResult(manager.createScreenCaptureIntent(), captureRequest)
                         }
                     }
@@ -172,8 +181,12 @@ class MainActivity : Activity() {
             putExtra(ScreenShareService.EXTRA_WS_URL, "$wsBase/ws/$code/android")
         }
         try {
+            getSharedPreferences("kaunos_debug", MODE_PRIVATE).edit()
+                .putString("last_stage", "Ekran paylaşımı servisi başlatılıyor").commit()
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) startForegroundService(service)
             else startService(service)
+            getSharedPreferences("kaunos_debug", MODE_PRIVATE).edit()
+                .putString("last_stage", "Servis başlatma isteği gönderildi").commit()
             message.text = "Ekran paylaşımı başlatılıyor. Bildirimden veya uygulamadan durdurabilirsin."
         } catch (e: Exception) {
             message.text = "Android hizmeti başlatamadı: ${e.javaClass.simpleName}: ${e.message}"
