@@ -23,12 +23,12 @@ input{width:100%;background:#0a1120;border:1px solid #354563;border-radius:11px;
 input:focus{border-color:#819dff;box-shadow:0 0 0 3px #819dff22}
 button{border:0;border-radius:11px;padding:13px 17px;background:#5578f5;color:white;font:inherit;font-weight:700;cursor:pointer}
 button.secondary{background:#26334d;color:#e5ebfa}button:hover{filter:brightness(1.12)}
-.actions{display:flex;gap:10px;flex-wrap:wrap;margin-top:12px}.code-row{display:flex;gap:10px}.code-row input{max-width:230px;letter-spacing:.18em;font-weight:800}
+.actions{display:flex;gap:10px;flex-wrap:wrap;margin-top:12px}.qr-wrap{display:flex;justify-content:center;align-items:center;min-height:260px;padding:18px;background:#fff;border-radius:14px;width:min(100%,300px);margin:18px auto}.qr-wrap img{max-width:100%;height:auto}.countdown{text-align:center;color:#aebbd3;font-size:13px;margin-top:8px}
 output{display:block;min-height:24px;margin-top:16px;color:#a9c1ff;font-size:14px;line-height:1.5;overflow-wrap:anywhere}
 video{display:block;width:100%;max-height:65vh;background:#05070c;border:1px solid #2a3854;border-radius:14px;margin-top:20px}
 .notice{margin-top:20px;padding:14px 16px;background:#111b2d;border:1px solid #2b3b5a;border-radius:12px;color:#aebbd3;font-size:13px;line-height:1.6}
 footer{text-align:center;color:#65738e;font-size:12px;padding:0 20px 28px}
-@media(max-width:520px){header{padding:20px}.code-row{display:block}.code-row input{max-width:none;margin-bottom:10px}.code-row button{width:100%}.actions button{flex:1}}
+@media(max-width:520px){header{padding:20px}.actions button{flex:1}}
 </style>
 </head>
 <body>
@@ -36,25 +36,65 @@ footer{text-align:center;color:#65738e;font-size:12px;padding:0 20px 28px}
 <main>
 <section class="hero"><div class="eyebrow">Uzaktan ekran bağlantısı</div><h1>Telefonun ekranı,<br>bilgisayarında.</h1><p>Android cihazını tarayıcı üzerinden eşleştir ve ekranını canlı görüntüle. Bağlantı, telefon sahibinin açık onayıyla başlar.</p></section>
 <section class="panel">
-<h2>Cihazını bağla</h2><p class="muted">Önce sunucu adresini gir. Ardından eşleştirme kodu oluşturup bu kodu Android uygulamasına yaz.</p>
-<label for="api">Sunucu adresi (API)</label><input id="api" value="https://kaunos-remote.onrender.com" placeholder="https://sunucu-adresin">
-<div class="actions"><button id="create">Eşleştirme kodu oluştur</button></div>
-<label for="code">6 haneli eşleştirme kodu</label><div class="code-row"><input id="code" inputmode="numeric" maxlength="6" placeholder="000000"><button id="connect">Telefona bağlan</button></div>
-<output id="status" aria-live="polite">Sunucu adresini ayarlayıp eşleştirme kodu oluştur.</output>
+<h2>Cihazını bağla</h2><p class="muted">Android uygulamasında QR tarayıcıyı aç ve aşağıdaki kodu okut. QR kodu 150 saniyede bir otomatik yenilenir.</p>
+<div id="qrcode" class="qr-wrap" aria-label="Kaunos Remote eşleştirme QR kodu"></div><div id="countdown" class="countdown">QR kod hazırlanıyor…</div>
+<div class="actions"><button id="create">Yeni QR kod oluştur</button></div>
+<output id="status" aria-live="polite">Güvenli eşleştirme hazırlanıyor…</output>
 <video id="screen" autoplay playsinline controls></video>
 <div class="notice"><strong>Güvenlik:</strong> Ekran paylaşımı Android'in sistem izin penceresiyle onaylanır. Telefon sahibi paylaşımı istediği an durdurabilir. Bu sürüm yalnızca ekran görüntüleme içindir; dokunmatik/klavye kontrolü henüz etkin değildir.</div>
 </section>
 </main>
 <footer>Kaunos Remote • Erken geliştirme sürümü</footer>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/qrcodejs/1.0.0/qrcode.min.js"></script>
 <script>
-let socket=null,pc=null,remoteCandidates=[];
-const $=s=>document.querySelector(s),api=()=>$("#api").value.trim().replace(/\/$/,"");
-const wsBase=()=>api().replace(/^https:/,"wss:").replace(/^http:/,"ws:");
+const API="https://kaunos-remote.onrender.com";
+let socket=null,pc=null,remoteCandidates=[],pairTimer=null,pollTimer=null,secondsLeft=150,activeToken=null;
+const $=s=>document.querySelector(s);
+const wsBase=()=>API.replace(/^https:/,"wss:").replace(/^http:/,"ws:");
 const status=s=>$("#status").textContent=s;
-async function createCode(){try{status("Kod oluşturuluyor…");const r=await fetch(api()+"/pairings",{method:"POST"});const d=await r.json();if(!r.ok)throw Error(d.detail||"Kod oluşturulamadı");$("#code").value=d.code;status("Kod: "+d.code+" — "+d.expires_in+" saniye geçerli. Kodu telefondaki uygulamaya gir.");}catch(e){status("Hata: "+e.message)}}
-async function connect(){const code=$("#code").value.trim();if(!/^\d{6}$/.test(code)){status("6 haneli kod gir.");return}try{const r=await fetch(api()+"/pairings/"+code),d=await r.json();if(!r.ok)throw Error(d.detail||"Kod bulunamadı");if(!d.claimed)throw Error("Önce kodu telefondaki uygulamaya gir.");pc=new RTCPeerConnection({iceServers:[{urls:"stun:stun.l.google.com:19302"}]});const stream=new MediaStream();const video=$("#screen");video.muted=true;video.srcObject=stream;remoteCandidates=[];pc.addTransceiver("video",{direction:"recvonly"});pc.ontrack=e=>{if(!stream.getTracks().some(t=>t.id===e.track.id))stream.addTrack(e.track);status("Video parçası alındı: "+e.track.readyState);e.track.onunmute=()=>{video.play().catch(()=>{});status("Telefon görüntüsü alınıyor.")};};pc.onicecandidate=e=>{if(e.candidate&&socket?.readyState===WebSocket.OPEN)socket.send(JSON.stringify({type:"ice",candidate:e.candidate}))};pc.onconnectionstatechange=()=>status("WebRTC bağlantı durumu: "+pc.connectionState);pc.oniceconnectionstatechange=()=>status("ICE durumu: "+pc.iceConnectionState);socket=new WebSocket(wsBase()+"/ws/"+code+"/web");socket.onopen=async()=>{const offer=await pc.createOffer();await pc.setLocalDescription(offer);socket.send(JSON.stringify({type:"offer",sdp:offer.sdp}));status("Telefonla bağlantı kuruluyor…")};socket.onmessage=async e=>{const x=JSON.parse(e.data);if(x.type==="answer"){await pc.setRemoteDescription({type:"answer",sdp:x.sdp});for(const candidate of remoteCandidates.splice(0)){try{await pc.addIceCandidate(candidate)}catch(err){console.warn("Bekleyen ICE eklenemedi",err)}}}else if(x.type==="ice"&&x.candidate){if(pc.remoteDescription){try{await pc.addIceCandidate(x.candidate)}catch(err){console.warn("ICE eklenemedi",err)}}else{remoteCandidates.push(x.candidate)}}};socket.onerror=()=>status("Sunucu bağlantısı başarısız. Adresi kontrol et.");socket.onclose=()=>status("Sinyalleşme bağlantısı kapandı.");}catch(e){status("Hata: "+e.message)}}
-function stop(){if(socket)socket.close();if(pc)pc.close();socket=null;pc=null;remoteCandidates=[];$("#screen").srcObject=null;status("Bağlantı kesildi.")}
-$("#create").addEventListener("click",createCode);$("#connect").addEventListener("click",connect);
+async function createPairing(){
+  if(pc&&pc.connectionState!=="closed"){status("Aktif bağlantı var. Önce bağlantıyı kes.");return}
+  clearInterval(pairTimer);clearInterval(pollTimer);activeToken=null;
+  try{
+    status("Yeni QR kod hazırlanıyor…");
+    const r=await fetch(API+"/pairings",{method:"POST"});
+    const d=await r.json();
+    if(!r.ok)throw Error(d.detail||"QR oluşturulamadı");
+    activeToken=d.code;secondsLeft=150;
+    $("#qrcode").innerHTML="";
+    new QRCode($("#qrcode"),{text:activeToken,width:240,height:240,colorDark:"#07101f",colorLight:"#ffffff",correctLevel:QRCode.CorrectLevel.M});
+    status("QR hazır. Telefon uygulamasından tara.");
+    updateCountdown();
+    pairTimer=setInterval(()=>{secondsLeft--;updateCountdown();if(secondsLeft<=0){clearInterval(pairTimer);clearInterval(pollTimer);status("QR süresi doldu; yenisi oluşturuluyor…");createPairing()}},1000);
+    pollTimer=setInterval(async()=>{
+      if(!activeToken)return;
+      try{const check=await fetch(API+"/pairings/"+activeToken);if(!check.ok)return;const state=await check.json();if(state.claimed){clearInterval(pollTimer);clearInterval(pairTimer);$("#countdown").textContent="Eşleştirme onaylandı";status("Telefon bulundu. WebRTC bağlantısı kuruluyor…");connect(activeToken)}}
+      catch(e){console.warn("Eşleştirme durumu alınamadı",e)}
+    },1200);
+  }catch(e){status("Hata: "+e.message)}
+}
+function updateCountdown(){$("#countdown").textContent="QR yenilenmesine kalan süre: "+secondsLeft+" sn";}
+async function connect(token){
+  try{
+    pc=new RTCPeerConnection({iceServers:[{urls:"stun:stun.l.google.com:19302"}]});
+    const stream=new MediaStream(),video=$("#screen");video.muted=true;video.srcObject=stream;remoteCandidates=[];
+    pc.addTransceiver("video",{direction:"recvonly"});
+    pc.ontrack=e=>{if(!stream.getTracks().some(t=>t.id===e.track.id))stream.addTrack(e.track);status("Video parçası alındı: "+e.track.readyState);e.track.onunmute=()=>{video.play().catch(()=>{});status("Telefon görüntüsü alınıyor.")}};
+    pc.onicecandidate=e=>{if(e.candidate&&socket?.readyState===WebSocket.OPEN)socket.send(JSON.stringify({type:"ice",candidate:e.candidate}))};
+    pc.onconnectionstatechange=()=>status("WebRTC bağlantı durumu: "+pc.connectionState);
+    pc.oniceconnectionstatechange=()=>status("ICE durumu: "+pc.iceConnectionState);
+    socket=new WebSocket(wsBase()+"/ws/"+token+"/web");
+    socket.onopen=async()=>{const offer=await pc.createOffer();await pc.setLocalDescription(offer);socket.send(JSON.stringify({type:"offer",sdp:offer.sdp}));status("Telefonla bağlantı kuruluyor…")};
+    socket.onmessage=async e=>{const x=JSON.parse(e.data);if(x.type==="answer"){await pc.setRemoteDescription({type:"answer",sdp:x.sdp});for(const candidate of remoteCandidates.splice(0)){try{await pc.addIceCandidate(candidate)}catch(err){console.warn("Bekleyen ICE eklenemedi",err)}}}else if(x.type==="ice"&&x.candidate){if(pc.remoteDescription){try{await pc.addIceCandidate(x.candidate)}catch(err){console.warn("ICE eklenemedi",err)}}else remoteCandidates.push(x.candidate)}};
+    socket.onerror=()=>status("Sunucu bağlantısı başarısız.");socket.onclose=()=>{if(pc&&pc.connectionState!=="connected")status("Sinyalleşme bağlantısı kapandı.")};
+  }catch(e){status("Hata: "+e.message)}
+}
+function stop(){
+  clearInterval(pairTimer);clearInterval(pollTimer);
+  if(socket)socket.close();if(pc)pc.close();socket=null;pc=null;remoteCandidates=[];$("#screen").srcObject=null;status("Bağlantı kesildi.");createPairing();
+}
+$("#create").addEventListener("click",createPairing);
 const stopButton=document.createElement("button");stopButton.textContent="Bağlantıyı kes";stopButton.className="secondary";stopButton.addEventListener("click",stop);$(".actions").append(stopButton);
+createPairing();
 </script>
 </body></html>
