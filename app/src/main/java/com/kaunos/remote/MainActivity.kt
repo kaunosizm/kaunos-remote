@@ -11,9 +11,9 @@ import android.graphics.Color
 import android.view.Gravity
 import android.view.ViewGroup
 import android.widget.Button
-import android.widget.EditText
 import android.widget.LinearLayout
 import android.widget.TextView
+import com.google.zxing.integration.android.IntentIntegrator
 import okhttp3.Call
 import okhttp3.Callback
 import okhttp3.MediaType.Companion.toMediaType
@@ -25,10 +25,13 @@ import org.json.JSONObject
 import java.io.IOException
 
 class MainActivity : Activity() {
+    companion object {
+        private const val SERVER_BASE = "https://kaunos-remote.onrender.com"
+    }
+
     private val http = OkHttpClient()
-    private lateinit var serverInput: EditText
-    private lateinit var codeInput: EditText
     private lateinit var message: TextView
+    private var pendingToken: String? = null
     private val captureRequest = 4102
     private val notificationRequest = 4103
 
@@ -47,29 +50,15 @@ class MainActivity : Activity() {
             gravity = Gravity.CENTER
         }
         val description = TextView(this).apply {
-            text = "Telefon ekranını bilgisayara güvenli şekilde paylaş"
+            text = "Bilgisayardaki QR kodu tara; bağlantı telefon sahibinin onayıyla başlar."
             textSize = 15f
             setTextColor(Color.LTGRAY)
             gravity = Gravity.CENTER
             setPadding(0, 12, 0, 18)
         }
-        serverInput = EditText(this).apply {
-            hint = "Sunucu: https://adresin veya http://LAN-IP:8000"
-            setSingleLine(true)
-            setText("https://kaunos-remote.onrender.com")
-            setTextColor(Color.WHITE)
-            setHintTextColor(Color.GRAY)
-        }
-        codeInput = EditText(this).apply {
-            hint = "Bilgisayardaki 6 haneli kod"
-            setSingleLine(true)
-            inputType = android.text.InputType.TYPE_CLASS_NUMBER
-            setTextColor(Color.WHITE)
-            setHintTextColor(Color.GRAY)
-        }
-        val action = Button(this).apply {
-            text = "Ekranımı paylaş"
-            setOnClickListener { claimAndRequestConsent() }
+        val scan = Button(this).apply {
+            text = "QR KODU TARA"
+            setOnClickListener { scanQr() }
         }
         val stop = Button(this).apply {
             text = "Paylaşımı durdur"
@@ -79,7 +68,7 @@ class MainActivity : Activity() {
             }
         }
         message = TextView(this).apply {
-            text = "Paylaşım yalnızca Android'in sistem izin penceresinde onay verdikten sonra başlar."
+            text = "PC ekranındaki QR kodu tara."
             textSize = 14f
             setTextColor(Color.rgb(169, 193, 255))
             gravity = Gravity.CENTER
@@ -87,12 +76,11 @@ class MainActivity : Activity() {
         }
         root.addView(title, match())
         root.addView(description, match())
-        root.addView(serverInput, match())
-        root.addView(codeInput, match())
-        root.addView(action, match())
+        root.addView(scan, match())
         root.addView(stop, match())
         root.addView(message, match())
         setContentView(root)
+
         val previousStage = getSharedPreferences("kaunos_debug", MODE_PRIVATE)
             .getString("last_stage", null)
         if (!previousStage.isNullOrBlank()) {
@@ -100,9 +88,64 @@ class MainActivity : Activity() {
         }
     }
 
-    private fun claimAndRequestConsent() {
+    private fun scanQr() {
+        IntentIntegrator(this)
+            .setDesiredBarcodeFormats(IntentIntegrator.QR_CODE)
+            .setPrompt("Bilgisayardaki Kaunos Remote QR kodunu tara")
+            .setBeepEnabled(false)
+            .setOrientationLocked(false)
+            .initiateScan()
+    }
+
+    @Deprecated("ZXing scanner result")
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        super.onActivityResult(requestCode, resultCode, data)
+        val scan = IntentIntegrator.parseActivityResult(requestCode, resultCode, data)
+        if (scan != null) {
+            val token = scan.contents?.trim()
+            if (token.isNullOrBlank()) {
+                message.text = "QR taraması iptal edildi."
+            } else if (!token.matches(Regex("^[A-Za-z0-9_-]{40,50}$"))) {
+                message.text = "Bu QR kodu geçerli bir Kaunos Remote bağlantısı değil."
+            } else {
+                claimAndRequestConsent(token)
+            }
+            return
+        }
+
+        if (requestCode != captureRequest) return
+        if (resultCode != RESULT_OK || data == null) {
+            message.text = "Ekran paylaşımı izni verilmedi."
+            return
+        }
+        val token = pendingToken ?: run {
+            message.text = "Eşleştirme bilgisi bulunamadı. QR kodu yeniden tara."
+            return
+        }
+        val wsBase = SERVER_BASE.replaceFirst("https://", "wss://")
+        val service = Intent(this, ScreenShareService::class.java).apply {
+            putExtra(ScreenShareService.EXTRA_RESULT_CODE, resultCode)
+            putExtra(ScreenShareService.EXTRA_PROJECTION_DATA, data)
+            putExtra(ScreenShareService.EXTRA_CODE, token)
+            putExtra(ScreenShareService.EXTRA_WS_URL, "$wsBase/ws/$token/android")
+        }
+        try {
+            getSharedPreferences("kaunos_debug", MODE_PRIVATE).edit()
+                .putString("last_stage", "Ekran paylaşımı servisi başlatılıyor").commit()
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) startForegroundService(service)
+            else startService(service)
+            getSharedPreferences("kaunos_debug", MODE_PRIVATE).edit()
+                .putString("last_stage", "Servis başlatma isteği gönderildi").commit()
+            message.text = "Ekran paylaşımı başlatılıyor. Bildirimden veya uygulamadan durdurabilirsin."
+        } catch (e: Exception) {
+            message.text = "Android hizmeti başlatamadı: ${e.javaClass.simpleName}: ${e.message}"
+        }
+    }
+
+    private fun claimAndRequestConsent(token: String) {
+        pendingToken = token
         getSharedPreferences("kaunos_debug", MODE_PRIVATE).edit()
-            .putString("last_stage", "Kod doğrulaması başlatıldı").commit()
+            .putString("last_stage", "QR eşleştirmesi doğrulanıyor").commit()
         if (Build.VERSION.SDK_INT >= 33 &&
             checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
         ) {
@@ -110,21 +153,11 @@ class MainActivity : Activity() {
             message.text = "Ekran paylaşımı bildirimi için izin vermelisin."
             return
         }
-        val base = serverInput.text.toString().trim().trimEnd('/')
-        val code = codeInput.text.toString().trim()
-        if (!base.startsWith("http://") && !base.startsWith("https://")) {
-            message.text = "Sunucu adresi http:// veya https:// ile başlamalı."
-            return
-        }
-        if (!PairingCode.isValid(code)) {
-            message.text = "Bilgisayardaki 6 haneli kodu gir."
-            return
-        }
 
-        message.text = "Kod doğrulanıyor…"
-        val body = JSONObject().put("code", code).toString()
+        message.text = "QR kod doğrulanıyor…"
+        val body = JSONObject().put("code", token).toString()
             .toRequestBody("application/json".toMediaType())
-        val request = Request.Builder().url("$base/pairings/claim").post(body).build()
+        val request = Request.Builder().url("$SERVER_BASE/pairings/claim").post(body).build()
         http.newCall(request).enqueue(object : Callback {
             override fun onFailure(call: Call, e: IOException) {
                 runOnUiThread { message.text = "Sunucuya ulaşılamadı: ${e.message}" }
@@ -133,11 +166,10 @@ class MainActivity : Activity() {
                 response.use {
                     runOnUiThread {
                         if (!it.isSuccessful) {
-                            message.text = "Kod geçersiz, süresi dolmuş veya daha önce kullanılmış."
+                            message.text = "QR kodun süresi dolmuş veya daha önce kullanılmış. PC'den yeni QR kodu tara."
                         } else {
                             message.text = "Şimdi Android ekran paylaşımı iznini onayla."
                             val manager = getSystemService(MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
-                            @Suppress("DEPRECATION")
                             getSharedPreferences("kaunos_debug", MODE_PRIVATE).edit()
                                 .putString("last_stage", "Android ekran paylaşımı izni açıldı").commit()
                             startActivityForResult(manager.createScreenCaptureIntent(), captureRequest)
@@ -156,40 +188,12 @@ class MainActivity : Activity() {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults)
         if (requestCode == notificationRequest) {
             if (grantResults.isNotEmpty() && grantResults[0] == PackageManager.PERMISSION_GRANTED) {
-                message.text = "Bildirim izni verildi. Tekrar Ekranımı paylaş düğmesine bas."
+                val token = pendingToken
+                if (token != null) claimAndRequestConsent(token)
+                else message.text = "Bildirim izni verildi. PC'deki QR kodu tara."
             } else {
                 message.text = "Bildirim izni verilmedi. Ekran paylaşımı güvenli şekilde başlatılamaz."
             }
-        }
-    }
-
-    @Deprecated("Required for MediaProjection consent result on supported Android versions")
-    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
-        super.onActivityResult(requestCode, resultCode, data)
-        if (requestCode != captureRequest) return
-        if (resultCode != RESULT_OK || data == null) {
-            message.text = "Ekran paylaşımı izni verilmedi."
-            return
-        }
-        val code = codeInput.text.toString().trim()
-        val base = serverInput.text.toString().trim().trimEnd('/')
-        val wsBase = base.replaceFirst("https://", "wss://").replaceFirst("http://", "ws://")
-        val service = Intent(this, ScreenShareService::class.java).apply {
-            putExtra(ScreenShareService.EXTRA_RESULT_CODE, resultCode)
-            putExtra(ScreenShareService.EXTRA_PROJECTION_DATA, data)
-            putExtra(ScreenShareService.EXTRA_CODE, code)
-            putExtra(ScreenShareService.EXTRA_WS_URL, "$wsBase/ws/$code/android")
-        }
-        try {
-            getSharedPreferences("kaunos_debug", MODE_PRIVATE).edit()
-                .putString("last_stage", "Ekran paylaşımı servisi başlatılıyor").commit()
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) startForegroundService(service)
-            else startService(service)
-            getSharedPreferences("kaunos_debug", MODE_PRIVATE).edit()
-                .putString("last_stage", "Servis başlatma isteği gönderildi").commit()
-            message.text = "Ekran paylaşımı başlatılıyor. Bildirimden veya uygulamadan durdurabilirsin."
-        } catch (e: Exception) {
-            message.text = "Android hizmeti başlatamadı: ${e.javaClass.simpleName}: ${e.message}"
         }
     }
 
