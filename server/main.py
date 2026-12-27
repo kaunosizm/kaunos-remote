@@ -1,17 +1,16 @@
 from datetime import datetime, timedelta, timezone
+import asyncio
 import secrets
 import string
 
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI, HTTPException, WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
 
-app = FastAPI(title="Kaunos Remote API", version="0.1.0")
-
-# Development-only CORS. Restrict this to your deployed web origin before release.
+app = FastAPI(title="Kaunos Remote API", version="0.2.0")
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],
+    allow_origins=["*"],  # Restrict to your web app origin before public deployment.
     allow_credentials=False,
     allow_methods=["GET", "POST"],
     allow_headers=["*"],
@@ -19,6 +18,8 @@ app.add_middleware(
 
 CODE_TTL_SECONDS = 90
 pairings: dict[str, dict] = {}
+socket_lock = asyncio.Lock()
+sockets: dict[str, dict[str, WebSocket]] = {}
 
 
 def now() -> datetime:
@@ -26,13 +27,12 @@ def now() -> datetime:
 
 
 def new_code() -> str:
-    alphabet = string.digits
-    return "".join(secrets.choice(alphabet) for _ in range(6))
+    return "".join(secrets.choice(string.digits) for _ in range(6))
 
 
-def get_active(code: str) -> dict:
+def get_pairing(code: str) -> dict:
     item = pairings.get(code)
-    if not item or item["expires_at"] <= now() or item["claimed"]:
+    if not item or item["expires_at"] <= now():
         pairings.pop(code, None)
         raise HTTPException(status_code=404, detail="Code expired or unavailable")
     return item
@@ -42,11 +42,6 @@ class CodeRequest(BaseModel):
     code: str
 
 
-class DecisionRequest(BaseModel):
-    code: str
-    approved: bool
-
-
 @app.get("/health")
 def health():
     return {"ok": True, "service": "kaunos-remote"}
@@ -54,19 +49,16 @@ def health():
 
 @app.post("/pairings")
 def create_pairing():
-    # Avoid collisions with currently active codes.
-    for _ in range(20):
+    for _ in range(30):
         code = new_code()
         if code not in pairings:
             break
     else:
         raise HTTPException(status_code=503, detail="Could not allocate a code")
 
-    expires_at = now() + timedelta(seconds=CODE_TTL_SECONDS)
     pairings[code] = {
-        "expires_at": expires_at,
+        "expires_at": now() + timedelta(seconds=CODE_TTL_SECONDS),
         "claimed": False,
-        "approved": None,
         "created_at": now(),
     }
     return {"code": code, "expires_in": CODE_TTL_SECONDS}
@@ -74,28 +66,63 @@ def create_pairing():
 
 @app.post("/pairings/claim")
 def claim_pairing(request: CodeRequest):
-    item = get_active(request.code)
+    item = get_pairing(request.code)
+    if item["claimed"]:
+        raise HTTPException(status_code=409, detail="Code already used")
     item["claimed"] = True
     return {"claimed": True, "approval_required": True}
 
 
-@app.post("/pairings/decision")
-def decide_pairing(request: DecisionRequest):
-    item = pairings.get(request.code)
-    if not item or item["expires_at"] <= now() or not item["claimed"]:
-        raise HTTPException(status_code=404, detail="Pairing request unavailable")
-    item["approved"] = request.approved
-    return {"approved": request.approved}
-
-
 @app.get("/pairings/{code}")
 def pairing_status(code: str):
-    item = pairings.get(code)
-    if not item or item["expires_at"] <= now():
-        pairings.pop(code, None)
-        raise HTTPException(status_code=404, detail="Code expired or unavailable")
+    item = get_pairing(code)
     return {
         "claimed": item["claimed"],
-        "approved": item["approved"],
         "expires_at": item["expires_at"].isoformat(),
     }
+
+
+@app.websocket("/ws/{code}/{role}")
+async def signaling_socket(websocket: WebSocket, code: str, role: str):
+    if role not in {"web", "android"}:
+        await websocket.close(code=1008)
+        return
+    item = pairings.get(code)
+    if not item or item["expires_at"] <= now() or not item["claimed"]:
+        await websocket.close(code=1008)
+        return
+
+    await websocket.accept()
+    async with socket_lock:
+        room = sockets.setdefault(code, {})
+        old = room.get(role)
+        room[role] = websocket
+    if old and old is not websocket:
+        try:
+            await old.close(code=4001)
+        except Exception:
+            pass
+
+    try:
+        while True:
+            message = await websocket.receive_text()
+            # Only relay WebRTC signaling messages; no remote-control commands.
+            if len(message) > 64_000:
+                await websocket.close(code=1009)
+                break
+            async with socket_lock:
+                other = sockets.get(code, {}).get("android" if role == "web" else "web")
+            if other:
+                try:
+                    await other.send_text(message)
+                except Exception:
+                    pass
+    except WebSocketDisconnect:
+        pass
+    finally:
+        async with socket_lock:
+            room = sockets.get(code, {})
+            if room.get(role) is websocket:
+                room.pop(role, None)
+            if not room:
+                sockets.pop(code, None)
