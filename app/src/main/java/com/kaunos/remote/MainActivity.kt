@@ -2,6 +2,8 @@ package com.kaunos.remote
 
 import android.app.Activity
 import android.content.Intent
+import android.Manifest
+import android.content.pm.PackageManager
 import android.media.projection.MediaProjectionManager
 import android.os.Build
 import android.os.Bundle
@@ -28,6 +30,7 @@ class MainActivity : Activity() {
     private lateinit var codeInput: EditText
     private lateinit var message: TextView
     private val captureRequest = 4102
+    private val notificationRequest = 4103
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -93,6 +96,13 @@ class MainActivity : Activity() {
     }
 
     private fun claimAndRequestConsent() {
+        if (Build.VERSION.SDK_INT >= 33 &&
+            checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+        ) {
+            requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), notificationRequest)
+            message.text = "Ekran paylaşımı bildirimi için izin vermelisin."
+            return
+        }
         val base = serverInput.text.toString().trim().trimEnd('/')
         val code = codeInput.text.toString().trim()
         if (!base.startsWith("http://") && !base.startsWith("https://")) {
@@ -129,6 +139,21 @@ class MainActivity : Activity() {
         })
     }
 
+    override fun onRequestPermissionsResult(
+        requestCode: Int,
+        permissions: Array<out String>,
+        grantResults: IntArray
+    ) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        if (requestCode == notificationRequest) {
+            if (grantResults.isNotEmpty() && grantResults[0] == PackageManager.PERMISSION_GRANTED) {
+                message.text = "Bildirim izni verildi. Tekrar Ekranımı paylaş düğmesine bas."
+            } else {
+                message.text = "Bildirim izni verilmedi. Ekran paylaşımı güvenli şekilde başlatılamaz."
+            }
+        }
+    }
+
     @Deprecated("Required for MediaProjection consent result on supported Android versions")
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode, resultCode, data)
@@ -146,9 +171,13 @@ class MainActivity : Activity() {
             putExtra(ScreenShareService.EXTRA_CODE, code)
             putExtra(ScreenShareService.EXTRA_WS_URL, "$wsBase/ws/$code/android")
         }
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) startForegroundService(service)
-        else startService(service)
-        message.text = "Ekran paylaşımı başlatılıyor. Bildirimden veya uygulamadan durdurabilirsin."
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) startForegroundService(service)
+            else startService(service)
+            message.text = "Ekran paylaşımı başlatılıyor. Bildirimden veya uygulamadan durdurabilirsin."
+        } catch (e: Exception) {
+            message.text = "Android hizmeti başlatamadı: ${e.javaClass.simpleName}: ${e.message}"
+        }
     }
 
     private fun match() = LinearLayout.LayoutParams(
