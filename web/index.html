@@ -34,6 +34,7 @@
 let socket = null;
 let pc = null;
 let remoteStream = null;
+let pendingRemoteCandidates = [];
 const $ = (s) => document.querySelector(s);
 const api = () => $("#api").value.trim().replace(/\/$/, "");
 const wsBase = () => api().replace(/^https:/, "wss:").replace(/^http:/, "ws:");
@@ -60,18 +61,23 @@ async function connect() {
     if (!state.claimed) throw new Error("Önce kodu telefondaki uygulamaya gir.");
     pc = new RTCPeerConnection({ iceServers: [{ urls: "stun:stun.l.google.com:19302" }] });
     remoteStream = new MediaStream();
-    $("#screen").srcObject = remoteStream;
+    const video = $("#screen");
+    video.muted = true;
+    video.srcObject = remoteStream;
+    pendingRemoteCandidates = [];
     pc.addTransceiver("video", { direction: "recvonly" });
     pc.ontrack = (event) => {
-      event.streams[0]?.getTracks().forEach(track => remoteStream.addTrack(track));
-      status("Telefon ekranı bağlandı.");
+      if (!remoteStream.getTracks().some(track => track.id === event.track.id)) remoteStream.addTrack(event.track);
+      status("Video parçası alındı: " + event.track.readyState);
+      event.track.onunmute = () => { video.play().catch(() => {}); status("Telefon görüntüsü alınıyor."); };
     };
     pc.onicecandidate = (event) => {
       if (event.candidate && socket?.readyState === WebSocket.OPEN) {
         socket.send(JSON.stringify({ type: "ice", candidate: event.candidate }));
       }
     };
-    pc.onconnectionstatechange = () => status("WebRTC: " + pc.connectionState);
+    pc.onconnectionstatechange = () => status("WebRTC bağlantı durumu: " + pc.connectionState);
+    pc.oniceconnectionstatechange = () => status("ICE durumu: " + pc.iceConnectionState);
     socket = new WebSocket(wsBase() + "/ws/" + code + "/web");
     socket.onopen = async () => {
       const offer = await pc.createOffer();
@@ -83,8 +89,15 @@ async function connect() {
       const data = JSON.parse(event.data);
       if (data.type === "answer") {
         await pc.setRemoteDescription({ type: "answer", sdp: data.sdp });
+        for (const candidate of pendingRemoteCandidates.splice(0)) {
+          try { await pc.addIceCandidate(candidate); } catch (e) { console.warn("Bekleyen ICE eklenemedi", e); }
+        }
       } else if (data.type === "ice" && data.candidate) {
-        try { await pc.addIceCandidate(data.candidate); } catch (e) { console.warn(e); }
+        if (pc.remoteDescription) {
+          try { await pc.addIceCandidate(data.candidate); } catch (e) { console.warn("ICE eklenemedi", e); }
+        } else {
+          pendingRemoteCandidates.push(data.candidate);
+        }
       }
     };
     socket.onerror = () => status("Sinyalleşme bağlantısı başarısız. Sunucu adresini kontrol et.");
@@ -95,7 +108,7 @@ async function connect() {
 function stop() {
   if (socket) socket.close();
   if (pc) pc.close();
-  socket = null; pc = null;
+  socket = null; pc = null; pendingRemoteCandidates = [];
   $("#screen").srcObject = null;
   status("Bağlantı kesildi.");
 }
